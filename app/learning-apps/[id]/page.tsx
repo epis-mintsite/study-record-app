@@ -6,6 +6,7 @@ import { ChevronLeft, ExternalLink, Loader2 } from 'lucide-react';
 import { useAuth } from '@/lib/useAuth';
 import { getLearningApp } from '@/lib/db';
 import { LearningApp } from '@/lib/types';
+import { isTokenApp } from '@/lib/sso-token-apps';
 
 export default function LearningAppDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
@@ -13,6 +14,9 @@ export default function LearningAppDetailPage({ params }: { params: Promise<{ id
   const [app, setApp] = useState<LearningApp | null>(null);
   const [loading, setLoading] = useState(true);
   const [notFoundApp, setNotFoundApp] = useState(false);
+  // 結果を先生に送るアプリへ渡す、本人確認つきの自動ログイン用トークン
+  const [ssoToken, setSsoToken] = useState<string | null>(null);
+  const [tokenDone, setTokenDone] = useState(false);
 
   useEffect(() => {
     if (authLoading) return;
@@ -33,7 +37,31 @@ export default function LearningAppDetailPage({ params }: { params: Promise<{ id
     return () => { cancelled = true; };
   }, [id, authLoading]);
 
-  if (authLoading || loading) return (
+  // 許可リストのアプリを開くときだけ、サーバーで自動ログイン用トークンを発行する。
+  // 失敗してもアプリは開く（その場合、結果は先生に送られない）。
+  const needsToken = !!app && !!user && isTokenApp(app.url);
+  useEffect(() => {
+    if (!needsToken || !app) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch('/api/learning-apps/firebase-token', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ appUrl: app.url }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!cancelled && res.ok && data.token) setSsoToken(data.token);
+      } catch (e) {
+        console.error(e);
+      } finally {
+        if (!cancelled) setTokenDone(true);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [app, needsToken]);
+
+  if (authLoading || loading || (needsToken && !tokenDone)) return (
     <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
       <Loader2 size={24} color="#a39e98" className="animate-spin" />
     </div>
@@ -48,6 +76,8 @@ export default function LearningAppDetailPage({ params }: { params: Promise<{ id
     try {
       const url = new URL(baseUrl);
       url.searchParams.set('uid', loginId);
+      // トークンは URL の # 以降で渡す（サーバーには送られない）。受け取った側がすぐに消す。
+      if (ssoToken && isTokenApp(baseUrl)) url.hash = `ft=${encodeURIComponent(ssoToken)}`;
       return url.toString();
     } catch {
       const sep = baseUrl.includes('?') ? '&' : '?';
