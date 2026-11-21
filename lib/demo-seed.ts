@@ -965,12 +965,36 @@ export function buildMonthReviews(
 export type SeedResult = {
   userId: string;
   action: 'created' | 'existing_user' | 'skipped_missing';
+  /** ログイン用（Firebase）アカウントの状態。manual のときだけ設定される */
+  login?: 'created' | 'password_reset';
   recordsInserted: number;
   reviewsInserted: number;
   reviewErrors: string[];
 };
 
 type SeedMode = 'manual' | 'cron';
+
+/**
+ * デモユーザーのログイン用アカウント（Firebase）を用意し、パスワードを既定値に揃える。
+ * 以前に別のパスワードで作られていた場合や、アカウントが無い場合でも、
+ * 管理画面に表示している ID・パスワードでログインできる状態にする。
+ */
+async function ensureFirebaseDemoAccount(
+  email: string, password: string,
+): Promise<{ uid: string; created: boolean }> {
+  const auth = getAdminAuth();
+  try {
+    const found = await auth.getUserByEmail(email);
+    await auth.updateUser(found.uid, { password });
+    return { uid: found.uid, created: false };
+  } catch (err) {
+    if ((err as { code?: string })?.code === 'auth/user-not-found') {
+      const made = await auth.createUser({ email, password });
+      return { uid: made.uid, created: true };
+    }
+    throw err;
+  }
+}
 
 /**
  * 指定した年月のデモデータを挿入する。
@@ -1000,30 +1024,23 @@ export async function seedDemoMonth(
       supabaseUid = existing.id;
       if (manual) {
         await supabaseAdmin.from('users').update({ role: demo.role, name: demo.name }).eq('id', supabaseUid);
+        const fb = await ensureFirebaseDemoAccount(email, demo.password);
+        result.login = fb.created ? 'created' : 'password_reset';
       }
     } else if (!manual) {
       results.push({ ...result, action: 'skipped_missing' });
       continue;
     } else {
-      // Firebase ユーザー作成（既存ならそれを使う）
-      let firebaseUid: string | null = null;
-      try {
-        const fbUser = await getAdminAuth().createUser({ email, password: demo.password });
-        firebaseUid = fbUser.uid;
-      } catch (err: unknown) {
-        if ((err as { code?: string })?.code === 'auth/email-already-exists') {
-          firebaseUid = (await getAdminAuth().getUserByEmail(email)).uid;
-        } else {
-          throw err;
-        }
-      }
+      // Firebase ユーザーを用意（既存ならパスワードを既定値に揃える）
+      const fb = await ensureFirebaseDemoAccount(email, demo.password);
+      result.login = fb.created ? 'created' : 'password_reset';
 
       const tempPw = crypto.randomUUID() + crypto.randomUUID();
       const { data: newUser, error: createError } = await supabaseAdmin.auth.admin.createUser({
         email, password: tempPw, email_confirm: true,
       });
       if (createError || !newUser.user) {
-        if (firebaseUid) await getAdminAuth().deleteUser(firebaseUid).catch(() => {});
+        if (fb.created) await getAdminAuth().deleteUser(fb.uid).catch(() => {});
         throw new Error(`Supabaseユーザー作成失敗: ${demo.userId}`);
       }
       supabaseUid = newUser.user.id;

@@ -38,7 +38,7 @@ export default function AdminPage() {
   // デモデータシード
   const [seeding, setSeeding]   = useState(false);
   // 日本時間の今月（デモデータの挿入先）
-  const currentMonth = new Date(Date.now() + 9 * 60 * 60 * 1000).getUTCMonth() + 1;
+  const [currentMonth] = useState(() => new Date(Date.now() + 9 * 60 * 60 * 1000).getUTCMonth() + 1);
   const [seedMsg, setSeedMsg]   = useState('');
 
   // デモアカウント作成フォーム
@@ -115,16 +115,17 @@ export default function AdminPage() {
   }
 
   async function handleSeedDemoData() {
-    if (!confirm(`デモユーザー（democ3・democ2・democ1）を作成し、${currentMonth}月分の学習記録を挿入します。\n既存の記録は上書きされます。よろしいですか？`)) return;
+    if (!confirm(`デモユーザー（democ3・democ2・democ1）を作成し、${currentMonth}月分の学習記録を挿入します。\n既存の記録は上書きされ、ログイン用のパスワードも Demo2026! に揃えます。よろしいですか？`)) return;
     setSeeding(true);
     setSeedMsg('');
     try {
       const res = await fetch('/api/admin/seed-demo-data', { method: 'POST' });  // 今月（日本時間）の分
       const data = await res.json();
       if (res.ok) {
-        const summary = (data.results as { userId: string; action: string; recordsInserted: number; reviewsInserted: number; reviewErrors: string[] }[])
+        const summary = (data.results as { userId: string; action: string; login?: string; recordsInserted: number; reviewsInserted: number; reviewErrors: string[] }[])
           .map(r => {
-            const base = `${r.userId}: ${r.action === 'created' ? '新規作成' : '既存'} / 学習${r.recordsInserted}件 振返${r.reviewsInserted}件`;
+            const loginLabel = r.login === 'created' ? ' / ログイン作成' : r.login === 'password_reset' ? ' / パスワード再設定' : '';
+            const base = `${r.userId}: ${r.action === 'created' ? '新規作成' : '既存'}${loginLabel} / 学習${r.recordsInserted}件 振返${r.reviewsInserted}件`;
             return r.reviewErrors?.length ? `${base} ⚠️エラー:${r.reviewErrors.join(', ')}` : base;
           })
           .join('\n');
