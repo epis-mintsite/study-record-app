@@ -37,29 +37,48 @@ export default function LearningAppDetailPage({ params }: { params: Promise<{ id
     return () => { cancelled = true; };
   }, [id, authLoading]);
 
-  // 許可リストのアプリを開くときだけ、サーバーで自動ログイン用トークンを発行する。
-  // 失敗してもアプリは開く（その場合、結果は先生に送られない）。
+  // 許可リストのアプリを開くときだけ、サーバーで自動ログイン用トークンを発行する（有効期限1時間）。
+  // 失敗してもアプリは開く（その場合、アプリ側でログイン画面に案内される）。
   const needsToken = !!app && !!user && isTokenApp(app.url);
+  async function fetchSsoToken(appUrl: string): Promise<string | null> {
+    try {
+      const res = await fetch('/api/learning-apps/firebase-token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ appUrl }),
+      });
+      const data = await res.json().catch(() => ({}));
+      return res.ok && data.token ? data.token : null;
+    } catch (e) {
+      console.error(e);
+      return null;
+    }
+  }
+
   useEffect(() => {
     if (!needsToken || !app) return;
     let cancelled = false;
     (async () => {
-      try {
-        const res = await fetch('/api/learning-apps/firebase-token', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ appUrl: app.url }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!cancelled && res.ok && data.token) setSsoToken(data.token);
-      } catch (e) {
-        console.error(e);
-      } finally {
-        if (!cancelled) setTokenDone(true);
-      }
+      const token = await fetchSsoToken(app.url);
+      if (cancelled) return;
+      if (token) setSsoToken(token);
+      setTokenDone(true);
     })();
     return () => { cancelled = true; };
   }, [app, needsToken]);
+
+  // 別ウィンドウは、ページを開いてから時間がたっていても期限切れにならないよう、押した時点で新しいトークンを発行する。
+  // ポップアップブロックを避けるため、先に空のタブを開いてから移動させる。
+  async function openInNewWindow(e: React.MouseEvent<HTMLAnchorElement>) {
+    if (!app || !needsToken) return;
+    e.preventDefault();
+    const win = window.open('about:blank', '_blank');
+    if (win) win.opener = null;
+    const token = await fetchSsoToken(app.url);
+    const url = buildAppUrl(app.url, token);
+    if (win) win.location.href = url;
+    else window.location.href = url;
+  }
 
   if (authLoading || loading || (needsToken && !tokenDone)) return (
     <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
@@ -71,13 +90,13 @@ export default function LearningAppDetailPage({ params }: { params: Promise<{ id
   const loginId = user?.email?.split('@')[0] ?? null;
 
   // appのURLにuidパラメータを付与する
-  function buildAppUrl(baseUrl: string): string {
+  function buildAppUrl(baseUrl: string, token: string | null = ssoToken): string {
     if (!loginId) return baseUrl;
     try {
       const url = new URL(baseUrl);
       url.searchParams.set('uid', loginId);
       // トークンは URL の # 以降で渡す（サーバーには送られない）。受け取った側がすぐに消す。
-      if (ssoToken && isTokenApp(baseUrl)) url.hash = `ft=${encodeURIComponent(ssoToken)}`;
+      if (token && isTokenApp(baseUrl)) url.hash = `ft=${encodeURIComponent(token)}`;
       return url.toString();
     } catch {
       const sep = baseUrl.includes('?') ? '&' : '?';
@@ -113,6 +132,7 @@ export default function LearningAppDetailPage({ params }: { params: Promise<{ id
         </span>
         <a
           href={buildAppUrl(app.url)}
+          onClick={openInNewWindow}
           target="_blank"
           rel="noopener noreferrer"
           style={{
