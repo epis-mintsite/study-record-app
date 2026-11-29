@@ -835,6 +835,44 @@ function neutralizeNote(note: string): string {
   return NOTE_REPLACEMENTS.reduce((s, [re, to]) => s.replace(re, to), note).trim();
 }
 
+// ── 平日は学校があるので、自宅学習を放課後の時間帯に置き直す ─────────────────────────
+//   雛形の8月は夏休みのため、平日も朝から勉強している。8月以外の月の平日（月〜金）は、
+//   16時より前に始まる記録を 16:30 以降へ順に詰め直す（夕食の時間は空け、22:30 を超える分は省く）。
+//   16時以降に始まる記録（部活後の夜の勉強など）は、そのままの時刻で残す。
+const SCHOOL_END    = 16 * 60;
+const EVENING_START = 16 * 60 + 30;
+const LATEST_END    = 22 * 60 + 30;
+const DINNER: [number, number] = [18 * 60 + 30, 19 * 60 + 15];
+const GAP = 15;
+
+const toMin = (hhmm: string) => { const [h, m] = hhmm.split(':').map(Number); return h * 60 + m; };
+const toHHMM = (min: number) => `${pad2(Math.floor(min / 60))}:${pad2(min % 60)}`;
+
+function moveToAfterSchool(slots: TimeSlot[]): TimeSlot[] {
+  const sorted = [...slots].sort((a, b) => toMin(a.startTime) - toMin(b.startTime));
+  const kept = sorted.filter(s => toMin(s.startTime) >= SCHOOL_END);
+  const busy: [number, number][] = [DINNER, ...kept.map(s => [toMin(s.startTime), toMin(s.endTime)] as [number, number])];
+  const placed: TimeSlot[] = [...kept];
+
+  let cursor = EVENING_START;
+  for (const s of sorted.filter(x => toMin(x.startTime) < SCHOOL_END)) {
+    const dur = toMin(s.endTime) - toMin(s.startTime);
+    if (dur <= 0) continue;
+    let start = cursor;
+    // 夕食・既存の記録と重なる場合は、その後ろへずらす
+    for (let guard = 0; guard < 20; guard++) {
+      const clash = busy.find(([b0, b1]) => start < b1 + GAP && start + dur + GAP > b0);
+      if (!clash) break;
+      start = clash[1] + GAP;
+    }
+    if (start + dur > LATEST_END) continue;
+    placed.push({ ...s, startTime: toHHMM(start), endTime: toHHMM(start + dur) });
+    busy.push([start, start + dur]);
+    cursor = start + dur + GAP;
+  }
+  return placed.sort((a, b) => toMin(a.startTime) - toMin(b.startTime));
+}
+
 /** 指定月の学習記録（日付 → 記録）を組み立てる */
 export function buildMonthRecords(userId: string, year: number, month: number): Record<string, TimeSlot[]> {
   const template = SEED_DATA[userId] ?? {};
@@ -845,9 +883,12 @@ export function buildMonthRecords(userId: string, year: number, month: number): 
     const t = templateDayFor(year, month, d);
     const slots = template[dateStr(TEMPLATE_YEAR, TEMPLATE_MONTH, t)];
     if (!slots || slots.length === 0) continue; // 雛形に記録がない日（休養日）
-    out[dateStr(year, month, d)] = isTemplateMonth
-      ? slots
-      : slots.map(s => ({ ...s, note: s.note ? neutralizeNote(s.note) : s.note }));
+    if (isTemplateMonth) { out[dateStr(year, month, d)] = slots; continue; }
+    const neutral = slots.map(s => ({ ...s, note: s.note ? neutralizeNote(s.note) : s.note }));
+    const w = weekdayOf(year, month, d);
+    const isWeekday = w >= 1 && w <= 5;
+    const daySlots = isWeekday ? moveToAfterSchool(neutral) : neutral;
+    if (daySlots.length > 0) out[dateStr(year, month, d)] = daySlots;
   }
   return out;
 }
